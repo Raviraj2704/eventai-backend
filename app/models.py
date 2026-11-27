@@ -983,7 +983,7 @@ class Challenge(Base):
     
     # Rewards
     points_reward = Column(Integer, nullable=False)
-    badge_reward_id = Column(Integer, ForeignKey("badges.id"))
+    badge_reward_id = Column(Integer, ForeignKey("badges.id"), index=True)
     
     # Dates
     start_date = Column(DateTime, nullable=False, index=True)
@@ -1272,7 +1272,7 @@ class UserLearningProgress(Base):
     # References
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     learning_path_id = Column(Integer, ForeignKey("learning_paths.id"), nullable=False, index=True)
-    current_module_id = Column(Integer, ForeignKey("learning_modules.id"))
+    current_module_id = Column(Integer, ForeignKey("learning_modules.id"), index=True)
     
     # Progress
     progress_percentage = Column(Integer, default=0)
@@ -1889,7 +1889,7 @@ class SessionQuiz(Base):
     )
     title = Column(String(255), nullable=True)
     questions = Column(JSON, nullable=False, default=list)
-    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 # ==========================================

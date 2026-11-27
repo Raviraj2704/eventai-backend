@@ -10,6 +10,7 @@ from sqlalchemy import String, func, and_
 from datetime import datetime, timedelta
 import logging
 import json
+from fastapi.responses import StreamingResponse
 import os
 from typing import List, Optional, Any
 from sqlalchemy import Column, Integer, ForeignKey, Text, JSON, Boolean, DateTime
@@ -120,6 +121,30 @@ def _call_groq_with_fallback(messages: list, temperature: float = 0.7, max_token
                 _DISCOVERED_MODELS.remove(model_name)
     return None
 
+def _stream_groq_with_fallback(messages: list, temperature: float = 0.7, max_tokens: int = 300):
+    """Yield text chunks from the first working Groq model."""
+    if not groq_client:
+        return
+
+    candidate_models = _get_available_groq_models()
+    for model_name in list(candidate_models):
+        try:
+            stream = groq_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=True,
+            )
+            for chunk in stream:
+                delta = chunk.choices[0].delta.content if chunk.choices else None
+                if delta:
+                    yield delta
+            return
+        except Exception as err:
+            logger.warning(f"Groq stream model {model_name} skipped: {err}")
+            if model_name in _DISCOVERED_MODELS:
+                _DISCOVERED_MODELS.remove(model_name)
 
 def _build_smart_db_response(
     message: str,
@@ -410,7 +435,6 @@ Instructions:
                     "model": _DISCOVERED_MODELS[0] if _DISCOVERED_MODELS else "groq-auto"
                 }
             }
-
         # Live Database-Driven Answer when no Groq models are enabled on the API key
         smart_reply, smart_suggestions = _build_smart_db_response(message, db, current_user)
         return {
@@ -433,6 +457,54 @@ Instructions:
         logger.error(f"Chat error: {str(e)}")
         raise HTTPException(status_code=500, detail="Chat processing failed")
 
+
+@router.post("/chat/stream")
+@limiter.limit("15/minute")
+async def ai_chat_stream(
+    request: Request,
+    request_body: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Stream AI chat responses token-by-token using Server-Sent Events (SSE)."""
+    message = (request_body.get("message") or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is required")
+
+    user_name = _u_get(current_user, "full_name") or _u_get(current_user, "username") or "Attendee"
+    system_prompt = (
+        f"You are EventAI, a concise event assistant helping {user_name}. "
+        f"Keep answers under 80 words. Current UTC time: {datetime.utcnow().isoformat()}."
+    )
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": message},
+    ]
+
+    def event_generator():
+        yielded_any = False
+        try:
+            for token in _stream_groq_with_fallback(messages):
+                yielded_any = True
+                yield f"data: {json.dumps({'token': token})}\n\n"
+        except Exception as e:
+            logger.error(f"SSE chat stream error: {e}")
+
+        if not yielded_any:
+            smart_reply, _ = _build_smart_db_response(message, db, current_user)
+            yield f"data: {json.dumps({'token': smart_reply})}\n\n"
+
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 # ============================================================================
 # REAL SESSION SUMMARY
