@@ -14,9 +14,11 @@ connect_args = {"check_same_thread": False} if "sqlite" in DATABASE_URL else {}
 
 engine = create_engine(
     DATABASE_URL,
-    echo=False,
-    pool_pre_ping=True,
-    pool_recycle=3600,
+    pool_size=10,          # Keep 10 persistent connections ready
+    max_overflow=20,       # Allow up to 20 extra connections during spikes (30 total)
+    pool_timeout=30,       # Wait up to 30s for a free connection before erroring
+    pool_recycle=300,      # Refresh connections every 5 mins (prevents Neon idle drops)
+    pool_pre_ping=True,    # Auto-check if a connection is alive before using it
     connect_args=connect_args
 )
 

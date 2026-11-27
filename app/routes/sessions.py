@@ -23,6 +23,7 @@ from app.schemas import (
     SessionListRequest, ErrorResponse
 )
 from app.routes.users import get_current_user
+from app.utils.cache import get_cached, set_cached, clear_cache
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Sessions"])
@@ -83,6 +84,7 @@ def create_session(
         db.add(new_session)
         db.commit()
         db.refresh(new_session)
+        clear_cache("sessions_list")
         return {"message": "Session successfully created!", "session_id": new_session.id}
     except Exception as e:
         db.rollback()
@@ -119,6 +121,7 @@ def delete_session(
         # Hard delete
         db.delete(db_session)
         db.commit()
+        clear_cache("sessions_list")
         return {"status": "success", "message": "Session deleted successfully", "session_id": session_id}
 
     except Exception as e:
@@ -160,6 +163,7 @@ def update_session(
             
         db.commit()
         db.refresh(db_session)
+        clear_cache("sessions_list")
         return {"message": "Session updated successfully"}
     except HTTPException:
         raise
@@ -181,6 +185,11 @@ async def get_sessions(
     current_user: Optional[User] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    user_id = current_user.id if current_user else "anon"
+    cache_key = f"sessions_list:{user_id}:{page}:{limit}:{category}:{search}"
+    cached = get_cached(cache_key)
+    if cached is not None:
+          return cached
     """Get all sessions with filtering and pagination"""
     try:
         query = db.query(SessionModel)
@@ -228,13 +237,14 @@ async def get_sessions(
                     session_data["is_attended_by_user"] = True
             
             sessions_data.append(session_data)
-        
-        return {
+        result = {
             "total": total,
             "page": page,
             "limit": limit,
-            "data": sessions_data
+            "data": sessions_data,
         }
+        set_cached(cache_key, result, ttl_seconds=60)
+        return result
     
     except Exception as e:
         logger.exception("Request failed")
@@ -402,3 +412,4 @@ async def rate_session(
         db.rollback()
         logger.error(f"Session rating error: {e}")
         raise HTTPException(status_code=500, detail="Failed to submit rating")
+
