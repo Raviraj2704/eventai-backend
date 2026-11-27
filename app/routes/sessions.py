@@ -177,7 +177,7 @@ def update_session(
 # ============================================================================
 
 @router.get("", response_model=dict)
-async def get_sessions(
+def get_sessions(
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=100),
     category: Optional[str] = None,
