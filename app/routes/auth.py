@@ -174,7 +174,7 @@ async def request_password_reset(request: Request, req: PasswordResetRequest, db
         headers={
             "accept": "application/json",
             "api-key": brevo_key,
-            "content-type": "application/json", "User-Agent": "EventAI/1.0", "User-Agent": "EventAI/1.0", "User-Agent": "EventAI/1.0"
+            "content-type": "application/json", "User-Agent": "EventAI/1.0", "User-Agent": "EventAI/1.0", "User-Agent": "EventAI/1.0", "User-Agent": "EventAI/1.0"
         },
         method="POST"
     )
@@ -220,5 +220,6 @@ async def reset_password(request: Request, req: PasswordResetConfirm, db: Sessio
     )
     db.commit()
     return {"status": "success", "message": "Password updated."}
+
 
 
