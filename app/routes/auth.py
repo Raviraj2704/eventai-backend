@@ -1,8 +1,8 @@
-# ============================================================================
+﻿# ============================================================================
 # Authentication Routes
 # ============================================================================
 # File: backend/app/routes/auth.py
-# Status: Production-Ready ✅
+# Status: Production-Ready âœ…
 
 import logging
 import base64
@@ -142,7 +142,7 @@ async def request_password_reset(request: Request, req: PasswordResetRequest, db
     db.commit()
 
     reset_link = f"https://frontend-livid-two-96gqet7oy4.vercel.app/login?token={token}"
-    sender_email = os.getenv("SMTP_EMAIL", "ravirajapanthulu@gmail.com").strip()
+    sender_email = (os.getenv("SENDER_EMAIL") or os.getenv("BREVO_SENDER_EMAIL") or os.getenv("SMTP_EMAIL") or "ravirajapanthulu@gmail.com").strip()
     brevo_key = os.getenv("BREVO_API_KEY", "").strip()
 
     if not brevo_key:
@@ -160,9 +160,9 @@ async def request_password_reset(request: Request, req: PasswordResetRequest, db
         "subject": "EventAI - Reset Your Password",
         "htmlContent": f"""
             <div style="font-family: sans-serif; max-width: 480px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
-                <h2 style="color: #0000c8; margin-bottom: 8px;">EventAI Password Reset</h2>
+                <h2 style="color: #111827; margin-bottom: 8px;">EventAI Password Reset</h2>
                 <p style="color: #334155; font-size: 15px;">Click the button below to set a new password. This link expires in 15 minutes.</p>
-                <a href="{reset_link}" style="display: inline-block; margin-top: 16px; padding: 12px 24px; background-color: #0000c8; color: #ffffff; text-decoration: none; font-weight: bold; border-radius: 8px;">Reset Password</a>
+                <a href="{reset_link}" style="display: inline-block; margin-top: 16px; padding: 12px 24px; background-color: #111827; color: #ffffff; text-decoration: none; font-weight: bold; border-radius: 8px;">Reset Password</a>
                 <p style="color: #94a3b8; font-size: 12px; margin-top: 24px;">Or copy this link: {reset_link}</p>
             </div>
         """
@@ -174,7 +174,7 @@ async def request_password_reset(request: Request, req: PasswordResetRequest, db
         headers={
             "accept": "application/json",
             "api-key": brevo_key,
-            "content-type": "application/json"
+            "content-type": "application/json", "User-Agent": "EventAI/1.0"
         },
         method="POST"
     )
