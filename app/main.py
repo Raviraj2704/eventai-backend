@@ -35,6 +35,7 @@ from app.routes import favourites
 from app.routes import social_reactions
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.cache_middleware import ResponseCacheMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from app.rate_limit import limiter
 from slowapi.errors import RateLimitExceeded
@@ -129,6 +130,8 @@ allowed_origins = list(dict.fromkeys([
     "http://127.0.0.1:5173",
     "http://127.0.0.1:3000",
 ]))
+
+app.add_middleware(ResponseCacheMiddleware, ttl_seconds=60)
 
 app.add_middleware(
     CORSMiddleware,
