@@ -20,7 +20,7 @@ from groq import Groq
 from app.database import get_db
 from app.models import (
     User, Session as SessionModel, SessionAttendance, Rating,
-    User as UserModel, Challenge, Resource, Speaker, SessionQuiz
+    User as UserModel, Challenge, Resource, Speaker, SessionQuiz, Announcement, Partnership
 )
 from app.schemas import UserResponse
 from pydantic import BaseModel
@@ -419,6 +419,78 @@ Instructions:
 
 
 # ============================================================================
+# LIVE DATABASE CONTEXT BUILDER (Sessions, Speakers, Announcements, Partners)
+# ============================================================================
+
+def _build_live_event_context(db: Session, current_user: Any) -> str:
+    """Build a compact, live snapshot of Neon PostgreSQL event data for LLM grounding."""
+    user_id = _u_get(current_user, "id")
+    first_name = _u_get(current_user, "first_name") or ""
+    last_name = _u_get(current_user, "last_name") or ""
+    full_name = (
+        _u_get(current_user, "full_name")
+        or f"{first_name} {last_name}".strip()
+        or _u_get(current_user, "username", "Attendee")
+    )
+    job_title = _u_get(current_user, "job_title") or "Attendee"
+    company = _u_get(current_user, "company") or ""
+
+    sessions = db.query(SessionModel).order_by(SessionModel.start_time.asc()).limit(15).all()
+    session_lines = []
+    for s in sessions:
+        st = s.start_time.strftime("%b %d %H:%M") if getattr(s, "start_time", None) else "TBD"
+        loc = getattr(s, "location", None) or getattr(s, "room", "Main Hall")
+        cat = getattr(s, "category", None) or getattr(s, "track", "General")
+        spk = getattr(s, "speaker_name", None) or "Speaker"
+        session_lines.append(f"- [{s.id}] {s.title} | {cat} | {spk} | {loc} | {st}")
+
+    speakers = db.query(Speaker).limit(10).all()
+    speaker_lines = [
+        f"- {getattr(sp, 'name', 'Speaker')} ({getattr(sp, 'title', None) or getattr(sp, 'designation', 'Speaker')}{f', {getattr(sp, "company", "")}' if getattr(sp, 'company', None) else ''})"
+        for sp in speakers
+    ]
+
+    announcements = db.query(Announcement).order_by(Announcement.id.desc()).limit(5).all()
+    ann_lines = [
+        f"- {getattr(a, 'title', 'Update')}: {(getattr(a, 'content', None) or getattr(a, 'message', None) or '')[:100]}"
+        for a in announcements
+    ]
+
+    partners = db.query(Partnership).limit(8).all()
+    partner_lines = [
+        f"- {getattr(pt, 'name', None) or getattr(pt, 'company_name', 'Partner')} ({getattr(pt, 'tier', 'Partner')})"
+        for pt in partners
+    ]
+
+    challenges = db.query(Challenge).limit(5).all()
+    challenge_lines = [
+        f"- {getattr(ch, 'title', 'Challenge')} (+{getattr(ch, 'points', None) or getattr(ch, 'points_reward', 50)} pts)"
+        for ch in challenges
+    ]
+
+    attended_ids = [
+        a.session_id
+        for a in db.query(SessionAttendance).filter(
+            SessionAttendance.user_id == user_id,
+            SessionAttendance.attended == True,
+        ).all()
+    ]
+
+    return (
+        f"You are EventAI Assistant, a concise, accurate event concierge.\n"
+        f"Current UTC time: {datetime.utcnow().isoformat()}\n\n"
+        f"Attendee: {full_name} ({job_title}{f' at {company}' if company else ''}) | Attended session IDs: {attended_ids or 'None yet'}\n\n"
+        f"Live Sessions:\n" + ("\n".join(session_lines) if session_lines else "- No sessions scheduled yet") + "\n\n"
+        f"Speakers:\n" + ("\n".join(speaker_lines) if speaker_lines else "- Check Speakers tab") + "\n\n"
+        f"Latest Announcements:\n" + ("\n".join(ann_lines) if ann_lines else "- No announcements") + "\n\n"
+        f"Sponsors & Partners:\n" + ("\n".join(partner_lines) if partner_lines else "- Check Partners tab") + "\n\n"
+        f"Active Challenges:\n" + ("\n".join(challenge_lines) if challenge_lines else "- Check Hub challenges") + "\n\n"
+        f"Rules: Answer strictly from the live event data above when asked about sessions, rooms, times, speakers, announcements, or partners. "
+        f"If something is not in the live data, say so honestly. Keep replies under 100 words."
+    )
+
+
+# ============================================================================
 # REAL AI CHATBOT - Auto-Discovered Groq Models + Live DB Assistant
 # ============================================================================
 
@@ -430,9 +502,7 @@ async def ai_chat(
     db: Session = Depends(get_db),
     current_user: Any = Depends(get_current_user)
 ):
-    """
-    PRODUCTION: Real AI chatbot with dynamic model discovery and live DB answers.
-    """
+    """PRODUCTION: Real AI chatbot grounded in live PostgreSQL sessions, speakers, announcements, and partners."""
     try:
         message = (request_body.get("message") or "").strip()
         if not message:
@@ -440,17 +510,6 @@ async def ai_chat(
 
         context = request_body.get("context", "general")
         user_id = _u_get(current_user, "id")
-        first_name = _u_get(current_user, "first_name") or ""
-        last_name = _u_get(current_user, "last_name") or ""
-        full_name = (
-            _u_get(current_user, "full_name")
-            or f"{first_name} {last_name}".strip()
-            or _u_get(current_user, "username", "Attendee")
-        )
-        job_title = _u_get(current_user, "job_title") or "Attendee"
-        company = _u_get(current_user, "company") or ""
-        email = _u_get(current_user, "email", "")
-
         system_prompt = _build_live_event_context(db, current_user)
 
         ai_response = _call_groq_with_fallback(
@@ -458,12 +517,12 @@ async def ai_chat(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": message}
             ],
-            temperature=0.7,
-            max_tokens=300
+            temperature=0.5,
+            max_tokens=320
         )
 
         if ai_response:
-            suggestions = ["Browse sessions", "Find people to network with", "My profile"]
+            suggestions = ["Which sessions are about AI?", "Latest announcements", "Who are the speakers?"]
             return {
                 "status": "success",
                 "response": ai_response,
@@ -474,10 +533,11 @@ async def ai_chat(
                     "category": context,
                     "timestamp": datetime.utcnow().isoformat(),
                     "user_id": user_id,
+                    "grounded": True,
                     "model": _DISCOVERED_MODELS[0] if _DISCOVERED_MODELS else "groq-auto"
                 }
             }
-        # Live Database-Driven Answer when no Groq models are enabled on the API key
+
         smart_reply, smart_suggestions = _build_smart_db_response(message, db, current_user)
         return {
             "status": "success",
@@ -489,6 +549,7 @@ async def ai_chat(
                 "category": context,
                 "timestamp": datetime.utcnow().isoformat(),
                 "user_id": user_id,
+                "grounded": True,
                 "mode": "smart_db_assistant"
             }
         }
@@ -508,7 +569,7 @@ async def ai_chat_stream(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Stream AI chat responses token-by-token using Server-Sent Events (SSE)."""
+    """Stream live DB-grounded AI chat responses token-by-token using Server-Sent Events (SSE)."""
     message = (request_body.get("message") or "").strip()
     if not message:
         raise HTTPException(status_code=400, detail="Message is required")
@@ -522,17 +583,23 @@ async def ai_chat_stream(
     def event_generator():
         yielded_any = False
         try:
-            for token in _stream_groq_with_fallback(messages):
+            for token in _stream_groq_with_fallback(messages, temperature=0.5, max_tokens=320):
                 yielded_any = True
-                yield f"data: {json.dumps({'token': token})}\n\n"
+                yield f"data: {json.dumps({'token': token})}
+
+"
         except Exception as e:
             logger.error(f"SSE chat stream error: {e}")
 
         if not yielded_any:
             smart_reply, _ = _build_smart_db_response(message, db, current_user)
-            yield f"data: {json.dumps({'token': smart_reply})}\n\n"
+            yield f"data: {json.dumps({'token': smart_reply})}
 
-        yield "data: [DONE]\n\n"
+"
+
+        yield "data: [DONE]
+
+"
 
     return StreamingResponse(
         event_generator(),
@@ -544,8 +611,9 @@ async def ai_chat_stream(
         },
     )
 
+
 # ============================================================================
-# REAL SESSION SUMMARY
+# REAL SESSION SUMMARY (Grounded in Live Ratings, Attendance & Resources)
 # ============================================================================
 
 @router.get("/sessions/{session_id}/summary")
@@ -561,50 +629,74 @@ async def get_session_summary(
         if not session:
             raise HTTPException(status_code=404, detail="Session not found")
 
+        attendance_count = db.query(func.count(SessionAttendance.id)).filter(
+            SessionAttendance.session_id == session_id,
+            SessionAttendance.attended == True,
+        ).scalar() or 0
+
+        ratings = db.query(Rating).filter(Rating.session_id == session_id).order_by(Rating.id.desc()).limit(10).all()
+        scores = [
+            float(getattr(r, "score", None) or getattr(r, "rating", 0) or 0)
+            for r in ratings
+            if (getattr(r, "score", None) or getattr(r, "rating", None)) is not None
+        ]
+        avg_rating = round(sum(scores) / len(scores), 2) if scores else 0.0
+        feedback_snippets = [
+            str(getattr(r, "comment", None) or getattr(r, "review", None) or getattr(r, "feedback", "")).strip()
+            for r in ratings
+        ]
+        feedback_snippets = [f for f in feedback_snippets if f][:5]
+
+        resources = db.query(Resource).filter(Resource.session_id == session_id).limit(5).all() if hasattr(Resource, "session_id") else []
+        resource_titles = [getattr(res, "title", "Session Resource") for res in resources]
+
         summary_data = {
             "key_points": [
                 f"Main topic: {session.title}",
-                "Professional insights shared",
-                "Practical applications discussed",
-                "Networking opportunities enabled",
-                "Continued learning resources recommended"
+                f"Speaker: {getattr(session, 'speaker_name', 'Featured Speaker')}",
+                f"Live attendance: {attendance_count} verified check-ins",
+                f"Attendee rating: {avg_rating}/5 across {len(scores)} reviews" if scores else "Be the first to rate this session",
+                f"Resources available: {', '.join(resource_titles)}" if resource_titles else "Review session notes and connect with the speaker",
             ],
             "main_takeaways": getattr(session, "description", "") or "Key insights from this session.",
-            "skills_learned": ["Communication", "Problem-solving", "Leadership"],
+            "skills_learned": [getattr(session, "category", "AI & Tech") or "AI & Tech", "Architecture", "Best Practices"],
             "action_items": [
-                "Review session materials",
-                "Connect with speaker",
-                "Apply learnings to projects"
-            ]
+                "Download shared session resources" if resource_titles else "Review session takeaways",
+                "Connect with the speaker and attendees in Networking",
+                "Apply these patterns to your next project",
+            ],
         }
 
         summary_text = _call_groq_with_fallback(
             messages=[{
                 "role": "user",
-                "content": f"""Create a professional 2-minute summary of this event session:
+                "content": f"""Create a sharp, 2-minute summary of this conference session using the live event data below:
 
 Title: {session.title}
 Speaker: {getattr(session, 'speaker_name', 'Speaker')}
 Category: {getattr(session, 'category', 'General')}
 Level: {getattr(session, 'level', 'All')}
 Description: {getattr(session, 'description', '')}
+Verified Attendance: {attendance_count}
+Average Rating: {avg_rating}/5 ({len(scores)} reviews)
+Attendee Feedback Highlights: {json.dumps(feedback_snippets)}
+Attached Resources: {json.dumps(resource_titles)}
 
-Provide JSON with these exact keys:
+Return ONLY valid JSON with these exact keys and no markdown:
 {{
     "key_points": ["point1", "point2", "point3", "point4", "point5"],
-    "main_takeaways": "One paragraph summarizing the main learning",
+    "main_takeaways": "One concise paragraph weaving in the topic and attendee reception.",
     "skills_learned": ["skill1", "skill2", "skill3"],
     "action_items": ["action1", "action2", "action3"]
-}}
-
-Respond ONLY with valid JSON, no markdown."""
+}}"""
             }],
-            temperature=0.7,
-            max_tokens=600
+            temperature=0.5,
+            max_tokens=650
         )
         if summary_text:
             try:
-                summary_data = json.loads(summary_text)
+                clean = summary_text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+                summary_data = json.loads(clean)
             except Exception as groq_err:
                 logger.warning(f"Groq summary JSON parse fallback used: {groq_err}")
 
@@ -614,6 +706,10 @@ Respond ONLY with valid JSON, no markdown."""
                 "session_id": session_id,
                 "title": session.title,
                 "speaker": getattr(session, "speaker_name", "Speaker"),
+                "attendance_count": attendance_count,
+                "avg_rating": avg_rating,
+                "review_count": len(scores),
+                "resources": resource_titles,
                 **summary_data,
                 "generated_at": datetime.utcnow().isoformat(),
                 "generated_by": _DISCOVERED_MODELS[0] if _DISCOVERED_MODELS else "eventai-engine"
