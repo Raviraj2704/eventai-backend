@@ -214,6 +214,12 @@ async def root():
         "status": "active"
     }
 
+@app.get("/ping")
+async def ping():
+    """Lightweight keep-alive endpoint for uptime monitors (does not wake Neon DB)."""
+    return {"status": "ok"}
+
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint with live database ping"""
