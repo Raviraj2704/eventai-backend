@@ -491,6 +491,78 @@ def _build_live_event_context(db: Session, current_user: Any) -> str:
 
 
 # ============================================================================
+# LIVE DATABASE CONTEXT BUILDER (Sessions, Speakers, Announcements, Partners)
+# ============================================================================
+
+def _build_live_event_context(db: Session, current_user: Any) -> str:
+    """Build a compact, live snapshot of Neon PostgreSQL event data for LLM grounding."""
+    user_id = _u_get(current_user, "id")
+    first_name = _u_get(current_user, "first_name") or ""
+    last_name = _u_get(current_user, "last_name") or ""
+    full_name = (
+        _u_get(current_user, "full_name")
+        or f"{first_name} {last_name}".strip()
+        or _u_get(current_user, "username", "Attendee")
+    )
+    job_title = _u_get(current_user, "job_title") or "Attendee"
+    company = _u_get(current_user, "company") or ""
+
+    sessions = db.query(SessionModel).order_by(SessionModel.start_time.asc()).limit(15).all()
+    session_lines = []
+    for s in sessions:
+        st = s.start_time.strftime("%b %d %H:%M") if getattr(s, "start_time", None) else "TBD"
+        loc = getattr(s, "location", None) or getattr(s, "room", "Main Hall")
+        cat = getattr(s, "category", None) or getattr(s, "track", "General")
+        spk = getattr(s, "speaker_name", None) or "Speaker"
+        session_lines.append(f"- [{s.id}] {s.title} | {cat} | {spk} | {loc} | {st}")
+
+    speakers = db.query(Speaker).limit(10).all()
+    speaker_lines = [
+        f"- {getattr(sp, 'name', 'Speaker')} ({getattr(sp, 'title', None) or getattr(sp, 'designation', 'Speaker')}{f', {getattr(sp, "company", "")}' if getattr(sp, 'company', None) else ''})"
+        for sp in speakers
+    ]
+
+    announcements = db.query(Announcement).order_by(Announcement.id.desc()).limit(5).all()
+    ann_lines = [
+        f"- {getattr(a, 'title', 'Update')}: {(getattr(a, 'content', None) or getattr(a, 'message', None) or '')[:100]}"
+        for a in announcements
+    ]
+
+    partners = db.query(Partnership).limit(8).all()
+    partner_lines = [
+        f"- {getattr(pt, 'name', None) or getattr(pt, 'company_name', 'Partner')} ({getattr(pt, 'tier', 'Partner')})"
+        for pt in partners
+    ]
+
+    challenges = db.query(Challenge).limit(5).all()
+    challenge_lines = [
+        f"- {getattr(ch, 'title', 'Challenge')} (+{getattr(ch, 'points', None) or getattr(ch, 'points_reward', 50)} pts)"
+        for ch in challenges
+    ]
+
+    attended_ids = [
+        a.session_id
+        for a in db.query(SessionAttendance).filter(
+            SessionAttendance.user_id == user_id,
+            SessionAttendance.attended == True,
+        ).all()
+    ]
+
+    return (
+        f"You are EventAI Assistant, a concise, accurate event concierge.\n"
+        f"Current UTC time: {datetime.utcnow().isoformat()}\n\n"
+        f"Attendee: {full_name} ({job_title}{f' at {company}' if company else ''}) | Attended session IDs: {attended_ids or 'None yet'}\n\n"
+        f"Live Sessions:\n" + ("\n".join(session_lines) if session_lines else "- No sessions scheduled yet") + "\n\n"
+        f"Speakers:\n" + ("\n".join(speaker_lines) if speaker_lines else "- Check Speakers tab") + "\n\n"
+        f"Latest Announcements:\n" + ("\n".join(ann_lines) if ann_lines else "- No announcements") + "\n\n"
+        f"Sponsors & Partners:\n" + ("\n".join(partner_lines) if partner_lines else "- Check Partners tab") + "\n\n"
+        f"Active Challenges:\n" + ("\n".join(challenge_lines) if challenge_lines else "- Check Hub challenges") + "\n\n"
+        f"Rules: Answer strictly from the live event data above when asked about sessions, rooms, times, speakers, announcements, or partners. "
+        f"If something is not in the live data, say so honestly. Keep replies under 100 words."
+    )
+
+
+# ============================================================================
 # REAL AI CHATBOT - Auto-Discovered Groq Models + Live DB Assistant
 # ============================================================================
 
