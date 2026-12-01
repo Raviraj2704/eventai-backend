@@ -353,71 +353,6 @@ async def get_ai_recommendations(
         raise HTTPException(status_code=500, detail="Failed to generate recommendations")
 
 
-
-def _build_live_event_context(db: Session, current_user: Any) -> str:
-    """Pull live sessions, speakers, resources, and user info from PostgreSQL for grounded AI chat."""
-    user_id = _u_get(current_user, "id")
-    first_name = _u_get(current_user, "first_name") or ""
-    last_name = _u_get(current_user, "last_name") or ""
-    full_name = (
-        _u_get(current_user, "full_name")
-        or f"{first_name} {last_name}".strip()
-        or _u_get(current_user, "username", "Attendee")
-    )
-    job_title = _u_get(current_user, "job_title") or "Attendee"
-    company = _u_get(current_user, "company") or ""
-
-    sessions = db.query(SessionModel).order_by(SessionModel.start_time.asc()).limit(15).all()
-    session_lines = []
-    for s in sessions:
-        st = s.start_time.strftime("%b %d %H:%M") if getattr(s, "start_time", None) else "TBA"
-        loc = getattr(s, "location", "Main Hall") or "Main Hall"
-        sp = getattr(s, "speaker_name", "Speaker") or "Speaker"
-        cat = getattr(s, "category", "General") or "General"
-        desc = (getattr(s, "description", "") or "").replace("\n", " ")[:100]
-        session_lines.append(f"- [{st}] {s.title} | Speaker: {sp} | Room: {loc} | Track: {cat} | {desc}")
-
-    speakers = db.query(Speaker).limit(10).all()
-    speaker_lines = [
-        f"- {getattr(sp, 'name', 'Speaker')} ({getattr(sp, 'title', 'Speaker')})"
-        for sp in speakers
-    ]
-
-    resources = db.query(Resource).limit(8).all()
-    resource_lines = [
-        f"- {getattr(r, 'title', 'Resource')} ({getattr(r, 'resource_type', 'Link')})"
-        for r in resources
-    ]
-
-    attended_rows = db.query(SessionAttendance).filter(
-        SessionAttendance.user_id == user_id,
-        SessionAttendance.attended == True,
-    ).all()
-    attended_ids = {a.session_id for a in attended_rows}
-    attended_titles = [s.title for s in sessions if s.id in attended_ids]
-
-    return f"""You are EventAI Assistant, a helpful, concise AI concierge for this event.
-
-Attendee Profile:
-- Name: {full_name}
-- Role: {job_title}{f' at {company}' if company else ''}
-- Attended Sessions: {', '.join(attended_titles) if attended_titles else 'None yet'}
-
-Live Event Sessions:
-{chr(10).join(session_lines) if session_lines else '- No sessions scheduled yet.'}
-
-Featured Speakers:
-{chr(10).join(speaker_lines) if speaker_lines else '- Check the Speakers tab.'}
-
-Event Resources:
-{chr(10).join(resource_lines) if resource_lines else '- Check the Resources tab.'}
-
-Instructions:
-1. Answer using ONLY the real event data above when asked about sessions, times, rooms, speakers, or resources.
-2. Keep responses concise (under 90 words) and actionable.
-3. Current UTC time: {datetime.utcnow().isoformat()}"""
-
-
 # ============================================================================
 # LIVE DATABASE CONTEXT BUILDER (Sessions, Speakers, Announcements, Partners)
 # ============================================================================
@@ -445,10 +380,13 @@ def _build_live_event_context(db: Session, current_user: Any) -> str:
         session_lines.append(f"- [{s.id}] {s.title} | {cat} | {spk} | {loc} | {st}")
 
     speakers = db.query(Speaker).limit(10).all()
-    speaker_lines = [
-        f"- {getattr(sp, 'name', 'Speaker')} ({getattr(sp, 'title', None) or getattr(sp, 'designation', 'Speaker')}{f', {getattr(sp, "company", "")}' if getattr(sp, 'company', None) else ''})"
-        for sp in speakers
-    ]
+    speaker_lines = []
+    for sp in speakers:
+        sp_name = getattr(sp, "name", "Speaker")
+        sp_title = getattr(sp, "title", None) or getattr(sp, "designation", "Speaker")
+        sp_comp = getattr(sp, "company", None)
+        comp_part = f", {sp_comp}" if sp_comp else ""
+        speaker_lines.append(f"- {sp_name} ({sp_title}{comp_part})")
 
     announcements = db.query(Announcement).order_by(Announcement.id.desc()).limit(5).all()
     ann_lines = [
@@ -476,161 +414,18 @@ def _build_live_event_context(db: Session, current_user: Any) -> str:
         ).all()
     ]
 
+    role_line = f"{job_title} at {company}" if company else job_title
     return (
-        f"You are EventAI Assistant, a concise, accurate event concierge.\n"
+        "You are EventAI Assistant, a concise, accurate event concierge.\n"
         f"Current UTC time: {datetime.utcnow().isoformat()}\n\n"
-        f"Attendee: {full_name} ({job_title}{f' at {company}' if company else ''}) | Attended session IDs: {attended_ids or 'None yet'}\n\n"
-        f"Live Sessions:\n" + ("\n".join(session_lines) if session_lines else "- No sessions scheduled yet") + "\n\n"
-        f"Speakers:\n" + ("\n".join(speaker_lines) if speaker_lines else "- Check Speakers tab") + "\n\n"
-        f"Latest Announcements:\n" + ("\n".join(ann_lines) if ann_lines else "- No announcements") + "\n\n"
-        f"Sponsors & Partners:\n" + ("\n".join(partner_lines) if partner_lines else "- Check Partners tab") + "\n\n"
-        f"Active Challenges:\n" + ("\n".join(challenge_lines) if challenge_lines else "- Check Hub challenges") + "\n\n"
-        f"Rules: Answer strictly from the live event data above when asked about sessions, rooms, times, speakers, announcements, or partners. "
-        f"If something is not in the live data, say so honestly. Keep replies under 100 words."
-    )
-
-
-# ============================================================================
-# LIVE DATABASE CONTEXT BUILDER (Sessions, Speakers, Announcements, Partners)
-# ============================================================================
-
-def _build_live_event_context(db: Session, current_user: Any) -> str:
-    """Build a compact, live snapshot of Neon PostgreSQL event data for LLM grounding."""
-    user_id = _u_get(current_user, "id")
-    first_name = _u_get(current_user, "first_name") or ""
-    last_name = _u_get(current_user, "last_name") or ""
-    full_name = (
-        _u_get(current_user, "full_name")
-        or f"{first_name} {last_name}".strip()
-        or _u_get(current_user, "username", "Attendee")
-    )
-    job_title = _u_get(current_user, "job_title") or "Attendee"
-    company = _u_get(current_user, "company") or ""
-
-    sessions = db.query(SessionModel).order_by(SessionModel.start_time.asc()).limit(15).all()
-    session_lines = []
-    for s in sessions:
-        st = s.start_time.strftime("%b %d %H:%M") if getattr(s, "start_time", None) else "TBD"
-        loc = getattr(s, "location", None) or getattr(s, "room", "Main Hall")
-        cat = getattr(s, "category", None) or getattr(s, "track", "General")
-        spk = getattr(s, "speaker_name", None) or "Speaker"
-        session_lines.append(f"- [{s.id}] {s.title} | {cat} | {spk} | {loc} | {st}")
-
-    speakers = db.query(Speaker).limit(10).all()
-    speaker_lines = [
-        f"- {getattr(sp, 'name', 'Speaker')} ({getattr(sp, 'title', None) or getattr(sp, 'designation', 'Speaker')}{f', {getattr(sp, "company", "")}' if getattr(sp, 'company', None) else ''})"
-        for sp in speakers
-    ]
-
-    announcements = db.query(Announcement).order_by(Announcement.id.desc()).limit(5).all()
-    ann_lines = [
-        f"- {getattr(a, 'title', 'Update')}: {(getattr(a, 'content', None) or getattr(a, 'message', None) or '')[:100]}"
-        for a in announcements
-    ]
-
-    partners = db.query(Partnership).limit(8).all()
-    partner_lines = [
-        f"- {getattr(pt, 'name', None) or getattr(pt, 'company_name', 'Partner')} ({getattr(pt, 'tier', 'Partner')})"
-        for pt in partners
-    ]
-
-    challenges = db.query(Challenge).limit(5).all()
-    challenge_lines = [
-        f"- {getattr(ch, 'title', 'Challenge')} (+{getattr(ch, 'points', None) or getattr(ch, 'points_reward', 50)} pts)"
-        for ch in challenges
-    ]
-
-    attended_ids = [
-        a.session_id
-        for a in db.query(SessionAttendance).filter(
-            SessionAttendance.user_id == user_id,
-            SessionAttendance.attended == True,
-        ).all()
-    ]
-
-    return (
-        f"You are EventAI Assistant, a concise, accurate event concierge.\n"
-        f"Current UTC time: {datetime.utcnow().isoformat()}\n\n"
-        f"Attendee: {full_name} ({job_title}{f' at {company}' if company else ''}) | Attended session IDs: {attended_ids or 'None yet'}\n\n"
-        f"Live Sessions:\n" + ("\n".join(session_lines) if session_lines else "- No sessions scheduled yet") + "\n\n"
-        f"Speakers:\n" + ("\n".join(speaker_lines) if speaker_lines else "- Check Speakers tab") + "\n\n"
-        f"Latest Announcements:\n" + ("\n".join(ann_lines) if ann_lines else "- No announcements") + "\n\n"
-        f"Sponsors & Partners:\n" + ("\n".join(partner_lines) if partner_lines else "- Check Partners tab") + "\n\n"
-        f"Active Challenges:\n" + ("\n".join(challenge_lines) if challenge_lines else "- Check Hub challenges") + "\n\n"
-        f"Rules: Answer strictly from the live event data above when asked about sessions, rooms, times, speakers, announcements, or partners. "
-        f"If something is not in the live data, say so honestly. Keep replies under 100 words."
-    )
-
-
-# ============================================================================
-# LIVE DATABASE CONTEXT BUILDER (Sessions, Speakers, Announcements, Partners)
-# ============================================================================
-
-def _build_live_event_context(db: Session, current_user: Any) -> str:
-    """Build a compact, live snapshot of Neon PostgreSQL event data for LLM grounding."""
-    user_id = _u_get(current_user, "id")
-    first_name = _u_get(current_user, "first_name") or ""
-    last_name = _u_get(current_user, "last_name") or ""
-    full_name = (
-        _u_get(current_user, "full_name")
-        or f"{first_name} {last_name}".strip()
-        or _u_get(current_user, "username", "Attendee")
-    )
-    job_title = _u_get(current_user, "job_title") or "Attendee"
-    company = _u_get(current_user, "company") or ""
-
-    sessions = db.query(SessionModel).order_by(SessionModel.start_time.asc()).limit(15).all()
-    session_lines = []
-    for s in sessions:
-        st = s.start_time.strftime("%b %d %H:%M") if getattr(s, "start_time", None) else "TBD"
-        loc = getattr(s, "location", None) or getattr(s, "room", "Main Hall")
-        cat = getattr(s, "category", None) or getattr(s, "track", "General")
-        spk = getattr(s, "speaker_name", None) or "Speaker"
-        session_lines.append(f"- [{s.id}] {s.title} | {cat} | {spk} | {loc} | {st}")
-
-    speakers = db.query(Speaker).limit(10).all()
-    speaker_lines = [
-        f"- {getattr(sp, 'name', 'Speaker')} ({getattr(sp, 'title', None) or getattr(sp, 'designation', 'Speaker')}{f', {getattr(sp, "company", "")}' if getattr(sp, 'company', None) else ''})"
-        for sp in speakers
-    ]
-
-    announcements = db.query(Announcement).order_by(Announcement.id.desc()).limit(5).all()
-    ann_lines = [
-        f"- {getattr(a, 'title', 'Update')}: {(getattr(a, 'content', None) or getattr(a, 'message', None) or '')[:100]}"
-        for a in announcements
-    ]
-
-    partners = db.query(Partnership).limit(8).all()
-    partner_lines = [
-        f"- {getattr(pt, 'name', None) or getattr(pt, 'company_name', 'Partner')} ({getattr(pt, 'tier', 'Partner')})"
-        for pt in partners
-    ]
-
-    challenges = db.query(Challenge).limit(5).all()
-    challenge_lines = [
-        f"- {getattr(ch, 'title', 'Challenge')} (+{getattr(ch, 'points', None) or getattr(ch, 'points_reward', 50)} pts)"
-        for ch in challenges
-    ]
-
-    attended_ids = [
-        a.session_id
-        for a in db.query(SessionAttendance).filter(
-            SessionAttendance.user_id == user_id,
-            SessionAttendance.attended == True,
-        ).all()
-    ]
-
-    return (
-        f"You are EventAI Assistant, a concise, accurate event concierge.\n"
-        f"Current UTC time: {datetime.utcnow().isoformat()}\n\n"
-        f"Attendee: {full_name} ({job_title}{f' at {company}' if company else ''}) | Attended session IDs: {attended_ids or 'None yet'}\n\n"
-        f"Live Sessions:\n" + ("\n".join(session_lines) if session_lines else "- No sessions scheduled yet") + "\n\n"
-        f"Speakers:\n" + ("\n".join(speaker_lines) if speaker_lines else "- Check Speakers tab") + "\n\n"
-        f"Latest Announcements:\n" + ("\n".join(ann_lines) if ann_lines else "- No announcements") + "\n\n"
-        f"Sponsors & Partners:\n" + ("\n".join(partner_lines) if partner_lines else "- Check Partners tab") + "\n\n"
-        f"Active Challenges:\n" + ("\n".join(challenge_lines) if challenge_lines else "- Check Hub challenges") + "\n\n"
-        f"Rules: Answer strictly from the live event data above when asked about sessions, rooms, times, speakers, announcements, or partners. "
-        f"If something is not in the live data, say so honestly. Keep replies under 100 words."
+        f"Attendee: {full_name} ({role_line}) | Attended session IDs: {attended_ids or 'None yet'}\n\n"
+        "Live Sessions:\n" + ("\n".join(session_lines) if session_lines else "- No sessions scheduled yet") + "\n\n"
+        "Speakers:\n" + ("\n".join(speaker_lines) if speaker_lines else "- Check Speakers tab") + "\n\n"
+        "Latest Announcements:\n" + ("\n".join(ann_lines) if ann_lines else "- No announcements") + "\n\n"
+        "Sponsors & Partners:\n" + ("\n".join(partner_lines) if partner_lines else "- Check Partners tab") + "\n\n"
+        "Active Challenges:\n" + ("\n".join(challenge_lines) if challenge_lines else "- Check Hub challenges") + "\n\n"
+        "Rules: Answer strictly from the live event data above when asked about sessions, rooms, times, speakers, announcements, or partners. "
+        "If something is not in the live data, say so honestly. Keep replies under 100 words."
     )
 
 
@@ -729,21 +524,15 @@ async def ai_chat_stream(
         try:
             for token in _stream_groq_with_fallback(messages, temperature=0.5, max_tokens=320):
                 yielded_any = True
-                yield f"data: {json.dumps({'token': token})}
-
-"
+                yield f"data: {json.dumps({'token': token})}\n\n"
         except Exception as e:
             logger.error(f"SSE chat stream error: {e}")
 
         if not yielded_any:
             smart_reply, _ = _build_smart_db_response(message, db, current_user)
-            yield f"data: {json.dumps({'token': smart_reply})}
+            yield f"data: {json.dumps({'token': smart_reply})}\n\n"
 
-"
-
-        yield "data: [DONE]
-
-"
+        yield "data: [DONE]\n\n"
 
     return StreamingResponse(
         event_generator(),
