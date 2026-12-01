@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # Main FastAPI Application
 # ============================================================================
 import logging
@@ -81,19 +81,19 @@ allowed_origins = list(set(env_origins + hardcoded_origins))
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup Events
-    logger.info("🚀 Starting EventAI Backend...")
-    print(f"🚀 EventAI API starting...")
-    print(f"📍 Environment: {os.getenv('ENVIRONMENT', 'development')}")
-    print(f"🔐 Allowed Origins: {allowed_origins}")
+    logger.info("ðŸš€ Starting EventAI Backend...")
+    print(f"ðŸš€ EventAI API starting...")
+    print(f"ðŸ“ Environment: {os.getenv('ENVIRONMENT', 'development')}")
+    print(f"ðŸ” Allowed Origins: {allowed_origins}")
     
     init_db()
-    logger.info("✅ Database ready")
+    logger.info("âœ… Database ready")
     
     yield
     
     # Shutdown Events
-    logger.info("👋 Shutting down EventAI Backend...")
-    print("🛑 EventAI API shutting down...")
+    logger.info("ðŸ‘‹ Shutting down EventAI Backend...")
+    print("ðŸ›‘ EventAI API shutting down...")
 
 # ============================================================================
 # FASTAPI APP
@@ -189,6 +189,7 @@ app.include_router(learning_paths.router, prefix="/api/v1/learning_paths", tags=
 app.include_router(engagement.router, prefix="/api/v1/engagement", tags=["Engagement"])
 app.include_router(partners.router, prefix="/api/v1/partners", tags=["Partners"])
 app.include_router(session_admin.router, prefix="/api/v1/session-admin", tags=["Session Admin"])
+app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
 app.include_router(feedback_forms.router, prefix="/api/v1/feedback-forms", tags=["Feedback Forms"])
 app.include_router(connections.router, prefix="/api/v1/connections", tags=["Connections"])
 app.include_router(blocks.router, prefix="/api/v1/blocks", tags=["Blocks"])
@@ -208,7 +209,7 @@ app.include_router(session_hub.router, prefix="/api/v1/session-hub", tags=["Sess
 async def root():
     """Root endpoint"""
     return {
-        "message": "✅ EventAI API is running",
+        "message": "âœ… EventAI API is running",
         "version": "1.0.0",
         "status": "active"
     }
@@ -239,9 +240,9 @@ async def health_check():
 # LOGGING & INFO
 # ============================================================================
 
-logger.info("✅ EventAI Backend initialized")
-logger.info(f"🔐 CORS enabled for: {len(allowed_origins)} origins")
-logger.info(f"🛣️  Routes loaded: 19 route files + health endpoints")
+logger.info("âœ… EventAI Backend initialized")
+logger.info(f"ðŸ” CORS enabled for: {len(allowed_origins)} origins")
+logger.info(f"ðŸ›£ï¸  Routes loaded: 19 route files + health endpoints")
 
 # ============================================================================
 # STARTUP EXECUTION
