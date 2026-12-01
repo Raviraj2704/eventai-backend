@@ -353,6 +353,71 @@ async def get_ai_recommendations(
         raise HTTPException(status_code=500, detail="Failed to generate recommendations")
 
 
+
+def _build_live_event_context(db: Session, current_user: Any) -> str:
+    """Pull live sessions, speakers, resources, and user info from PostgreSQL for grounded AI chat."""
+    user_id = _u_get(current_user, "id")
+    first_name = _u_get(current_user, "first_name") or ""
+    last_name = _u_get(current_user, "last_name") or ""
+    full_name = (
+        _u_get(current_user, "full_name")
+        or f"{first_name} {last_name}".strip()
+        or _u_get(current_user, "username", "Attendee")
+    )
+    job_title = _u_get(current_user, "job_title") or "Attendee"
+    company = _u_get(current_user, "company") or ""
+
+    sessions = db.query(SessionModel).order_by(SessionModel.start_time.asc()).limit(15).all()
+    session_lines = []
+    for s in sessions:
+        st = s.start_time.strftime("%b %d %H:%M") if getattr(s, "start_time", None) else "TBA"
+        loc = getattr(s, "location", "Main Hall") or "Main Hall"
+        sp = getattr(s, "speaker_name", "Speaker") or "Speaker"
+        cat = getattr(s, "category", "General") or "General"
+        desc = (getattr(s, "description", "") or "").replace("\n", " ")[:100]
+        session_lines.append(f"- [{st}] {s.title} | Speaker: {sp} | Room: {loc} | Track: {cat} | {desc}")
+
+    speakers = db.query(Speaker).limit(10).all()
+    speaker_lines = [
+        f"- {getattr(sp, 'name', 'Speaker')} ({getattr(sp, 'title', 'Speaker')})"
+        for sp in speakers
+    ]
+
+    resources = db.query(Resource).limit(8).all()
+    resource_lines = [
+        f"- {getattr(r, 'title', 'Resource')} ({getattr(r, 'resource_type', 'Link')})"
+        for r in resources
+    ]
+
+    attended_rows = db.query(SessionAttendance).filter(
+        SessionAttendance.user_id == user_id,
+        SessionAttendance.attended == True,
+    ).all()
+    attended_ids = {a.session_id for a in attended_rows}
+    attended_titles = [s.title for s in sessions if s.id in attended_ids]
+
+    return f"""You are EventAI Assistant, a helpful, concise AI concierge for this event.
+
+Attendee Profile:
+- Name: {full_name}
+- Role: {job_title}{f' at {company}' if company else ''}
+- Attended Sessions: {', '.join(attended_titles) if attended_titles else 'None yet'}
+
+Live Event Sessions:
+{chr(10).join(session_lines) if session_lines else '- No sessions scheduled yet.'}
+
+Featured Speakers:
+{chr(10).join(speaker_lines) if speaker_lines else '- Check the Speakers tab.'}
+
+Event Resources:
+{chr(10).join(resource_lines) if resource_lines else '- Check the Resources tab.'}
+
+Instructions:
+1. Answer using ONLY the real event data above when asked about sessions, times, rooms, speakers, or resources.
+2. Keep responses concise (under 90 words) and actionable.
+3. Current UTC time: {datetime.utcnow().isoformat()}"""
+
+
 # ============================================================================
 # REAL AI CHATBOT - Auto-Discovered Groq Models + Live DB Assistant
 # ============================================================================
@@ -386,31 +451,7 @@ async def ai_chat(
         company = _u_get(current_user, "company") or ""
         email = _u_get(current_user, "email", "")
 
-        upcoming_sessions = db.query(SessionModel).order_by(SessionModel.start_time.asc()).limit(5).all()
-        session_titles = [f"{s.title} ({getattr(s, 'location', 'Main Hall')})" for s in upcoming_sessions]
-
-        other_users = db.query(UserModel).filter(
-            UserModel.id != user_id,
-            UserModel.is_active == True
-        ).limit(5).all()
-        peer_names = [
-            f"{getattr(u, 'first_name', '')} {getattr(u, 'last_name', '')}".strip() or getattr(u, "username", "Attendee")
-            for u in other_users
-        ]
-
-        system_prompt = f"""You are EventAI Assistant, a helpful AI for event management and networking.
-        
-User Context:
-- Name: {full_name}
-- Role: {job_title} {f'at {company}' if company else ''}
-- Email: {email}
-- Upcoming Event Sessions: {', '.join(session_titles) if session_titles else 'AI Keynote, Agentic Workflows Workshop'}
-- Fellow Attendees to Network With: {', '.join(peer_names) if peer_names else 'AI Engineers & Speakers'}
-
-Instructions:
-1. Be concise (max 80 words for chat)
-2. Directly answer the user's request using the real sessions, peers, and user context above.
-3. Current datetime: {datetime.utcnow().isoformat()}"""
+        system_prompt = _build_live_event_context(db, current_user)
 
         ai_response = _call_groq_with_fallback(
             messages=[
@@ -472,11 +513,7 @@ async def ai_chat_stream(
     if not message:
         raise HTTPException(status_code=400, detail="Message is required")
 
-    user_name = _u_get(current_user, "full_name") or _u_get(current_user, "username") or "Attendee"
-    system_prompt = (
-        f"You are EventAI, a concise event assistant helping {user_name}. "
-        f"Keep answers under 80 words. Current UTC time: {datetime.utcnow().isoformat()}."
-    )
+    system_prompt = _build_live_event_context(db, current_user)
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": message},
