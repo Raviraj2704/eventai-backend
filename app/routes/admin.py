@@ -661,3 +661,154 @@ async def get_roles(
             }
         ]
     }
+
+# ============================================================================
+# QR CHECK-IN PASS, SCANNER & ORGANIZER CSV EXPORT
+# ============================================================================
+import csv
+import hashlib
+import hmac
+import io
+import os
+from datetime import datetime
+from fastapi import Body, HTTPException, Query
+from fastapi.responses import PlainTextResponse
+from app.models import Session as SessionModel, SessionAttendance, User as UserModel
+from app.routes.auth import get_current_user
+
+
+def _sign_badge_token(user_id: int) -> str:
+    secret = (os.getenv("SECRET_KEY") or os.getenv("JWT_SECRET_KEY") or "eventai-badge-secret").encode("utf-8")
+    sig = hmac.new(secret, f"eventai-pass:{user_id}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    return f"EVENTAI:{user_id}:{sig}"
+
+
+def _verify_badge_token(raw_code: str) -> int:
+    code = (raw_code or "").strip()
+    if code.startswith("EVENTAI:"):
+        parts = code.split(":")
+        if len(parts) == 3 and parts[1].isdigit():
+            uid = int(parts[1])
+            expected = _sign_badge_token(uid)
+            if hmac.compare_digest(code, expected):
+                return uid
+        raise HTTPException(status_code=400, detail="Invalid or tampered QR pass")
+    if code.isdigit():
+        return int(code)
+    raise HTTPException(status_code=400, detail="Unrecognized QR code format")
+
+
+@router.get("/checkin/badge-token")
+async def get_my_qr_badge_token(current_user=Depends(get_current_user)):
+    """Return signed QR payload for the logged-in attendee's digital event badge."""
+    uid = current_user.get("id") if isinstance(current_user, dict) else getattr(current_user, "id", None)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    token = _sign_badge_token(int(uid))
+    return {"status": "success", "user_id": uid, "qr_payload": token}
+
+
+@router.post("/checkin/scan")
+async def scan_attendee_checkin(
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Organizer endpoint: verify QR pass and record session attendance."""
+    is_admin = bool(
+        (current_user.get("is_admin") if isinstance(current_user, dict) else getattr(current_user, "is_admin", False))
+        or (current_user.get("role") if isinstance(current_user, dict) else getattr(current_user, "role", "")) == "admin"
+    )
+    if not is_admin:
+        raise HTTPException(status_code=403, detail="Organizer/admin access required")
+
+    qr_code = (payload.get("qr_payload") or "").strip()
+    session_id = payload.get("session_id")
+    if not qr_code or not session_id:
+        raise HTTPException(status_code=400, detail="qr_payload and session_id are required")
+
+    attendee_id = _verify_badge_token(qr_code)
+    attendee = db.query(UserModel).filter(UserModel.id == attendee_id).first()
+    if not attendee:
+        raise HTTPException(status_code=404, detail="Attendee not found")
+
+    session_obj = db.query(SessionModel).filter(SessionModel.id == int(session_id)).first()
+    if not session_obj:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    record = db.query(SessionAttendance).filter(
+        SessionAttendance.user_id == attendee_id,
+        SessionAttendance.session_id == int(session_id),
+    ).first()
+
+    now = datetime.utcnow()
+    already_checked_in = False
+    if record:
+        already_checked_in = bool(record.attended)
+        record.attended = True
+        record.check_in_time = record.check_in_time or now
+    else:
+        record = SessionAttendance(
+            user_id=attendee_id,
+            session_id=int(session_id),
+            attended=True,
+            check_in_time=now,
+        )
+        db.add(record)
+
+    if not already_checked_in and hasattr(attendee, "total_points"):
+        attendee.total_points = (attendee.total_points or 0) + 25
+
+    db.commit()
+    full_name = getattr(attendee, "full_name", None) or f"{getattr(attendee, 'first_name', '')} {getattr(attendee, 'last_name', '')}".strip() or attendee.email
+    return {
+        "status": "success",
+        "already_checked_in": already_checked_in,
+        "attendee_name": full_name,
+        "attendee_email": attendee.email,
+        "session_title": session_obj.title,
+        "check_in_time": (record.check_in_time or now).isoformat(),
+    }
+
+
+@router.get("/analytics/attendance.csv", response_class=PlainTextResponse)
+async def export_attendance_csv(
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Export all confirmed session check-ins as a downloadable CSV report."""
+    is_admin = bool(
+        (current_user.get("is_admin") if isinstance(current_user, dict) else getattr(current_user, "is_admin", False))
+        or (current_user.get("role") if isinstance(current_user, dict) else getattr(current_user, "role", "")) == "admin"
+    )
+    if not is_admin:
+        raise HTTPException(status_code=403, detail="Organizer/admin access required")
+
+    rows = (
+        db.query(SessionAttendance, UserModel, SessionModel)
+        .join(UserModel, SessionAttendance.user_id == UserModel.id)
+        .join(SessionModel, SessionAttendance.session_id == SessionModel.id)
+        .filter(SessionAttendance.attended == True)
+        .order_by(SessionAttendance.check_in_time.desc())
+        .all()
+    )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Attendance ID", "Attendee Name", "Email", "Session Title", "Room", "Check-In Time (UTC)"])
+    for att, u, s in rows:
+        name = getattr(u, "full_name", None) or f"{getattr(u, 'first_name', '')} {getattr(u, 'last_name', '')}".strip() or getattr(u, "username", "")
+        writer.writerow([
+            att.id,
+            name,
+            getattr(u, "email", ""),
+            getattr(s, "title", ""),
+            getattr(s, "location", "Main Hall"),
+            att.check_in_time.isoformat() if att.check_in_time else "",
+        ])
+
+    return PlainTextResponse(
+        content=buf.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="eventai-attendance.csv"'},
+    )
